@@ -1,0 +1,48 @@
+---
+# One-time cleanup: exercise accounts left over from RHCSA practice
+- name: Remove exercise accounts
+  hosts: server2
+  vars:
+    lab_removed_users:
+      - anna
+      - chisha
+      - caroline
+      - myapp
+  tasks:
+    - name: Lingering user managers are stopped
+      ansible.builtin.shell: loginctl disable-linger {{ item }} && loginctl terminate-user {{ item }}
+      args:
+        removes: /var/lib/systemd/linger/{{ item }}
+      loop: "{{ lab_removed_users }}"
+
+    - name: Accounts are removed with their home and mail
+      ansible.builtin.user:
+        name: "{{ item }}"
+        state: absent
+        remove: true
+      loop: "{{ lab_removed_users }}"
+
+    - name: Find leftover dnf caches of removed users
+      ansible.builtin.find:
+        paths: /var/tmp
+        patterns: "{{ lab_removed_users | map('regex_replace', '^', 'dnf-') | map('regex_replace', '$', '-*') | list }}"
+        file_type: directory
+      register: dnf_leftovers
+
+    - name: Leftover dnf caches are removed
+      ansible.builtin.file:
+        path: "{{ item.path }}"
+        state: absent
+      loop: "{{ dnf_leftovers.files }}"
+      loop_control:
+        label: "{{ item.path }}"
+
+    - name: Exercise shared directory is removed
+      ansible.builtin.file:
+        path: /data
+        state: absent
+
+    - name: Exercise group is removed
+      ansible.builtin.group:
+        name: sales
+        state: absent
