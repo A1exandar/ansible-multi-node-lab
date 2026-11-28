@@ -1,3 +1,5 @@
 # Podrazumevano za sve: u firewall zoni public samo SSH
 pci_public_services: [ssh]
 pci_closed_services: [cockpit, dhcpv6-client, http]
+# authselect profile for local users: EL10 calls it "local", EL9 "minimal"
+pci_authselect_profile: "{{ 'local' if ansible_distribution_major_version | int >= 10 else 'minimal' }}"

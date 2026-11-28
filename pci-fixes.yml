@@ -1,5 +1,5 @@
 - name: PCI-DSS fixes
-  hosts: server1:server2
+  hosts: rhel
   vars:
     pci_sysctl:
       net.ipv4.conf.all.rp_filter: 1
@@ -107,9 +107,10 @@
     # rpm_key ne radi: gpg ne čita v6 (post-quantum) ključ iz RHEL 10.1
     - name: Red Hat signing key is imported
       ansible.builtin.command: rpm --import /etc/pki/rpm-gpg/RPM-GPG-KEY-redhat-release
-      when: gpg_keys.rc != 0
+      when: ansible_distribution == "RedHat" and gpg_keys.rc != 0
 
     - name: Local repos check package signatures
+      when: ansible_distribution == "RedHat"
       ansible.builtin.lineinfile:
         path: "/etc/yum.repos.d/{{ item }}.repo"
         regexp: '^gpgcheck='
@@ -117,6 +118,7 @@
       loop: [BaseOS, AppStream]
 
     - name: Local repos know which key to use
+      when: ansible_distribution == "RedHat"
       ansible.builtin.lineinfile:
         path: "/etc/yum.repos.d/{{ item }}.repo"
         regexp: '^gpgkey='
@@ -125,6 +127,11 @@
       loop: [BaseOS, AppStream]
 
     # --- Prazne lozinke (PAM) ---
+    - name: authselect manages PAM (EL9 minimal installs can ship without it)
+      ansible.builtin.command: authselect select {{ pci_authselect_profile }} --backup=pre-pci --force
+      args:
+        creates: /etc/authselect/authselect.conf
+
     - name: Read the current authselect setup
       ansible.builtin.command: authselect current
       register: authselect_now
@@ -153,6 +160,20 @@
         label: "{{ item.0 | basename }}: {{ item.1 }}"
       notify: Reload sshd
 
+    - name: Find SSH host private keys
+      ansible.builtin.find:
+        paths: /etc/ssh
+        patterns: "ssh_host_*_key"
+      register: ssh_host_keys
+
+    - name: SSH host private keys are readable only by root
+      ansible.builtin.file:
+        path: "{{ item.path }}"
+        mode: "0600"
+      loop: "{{ ssh_host_keys.files }}"
+      loop_control:
+        label: "{{ item.path }}"
+
     - name: SSH server settings
       ansible.builtin.copy:
         dest: /etc/ssh/sshd_config.d/01-pci.conf
@@ -176,18 +197,28 @@
       notify: Load sysctl settings
 
     # --- Audit pravila ---
+    - name: Does audit know the fchmodat2 syscall (EL10 yes, EL9 no)
+      ansible.builtin.command: ausyscall fchmodat2
+      register: audit_fchmodat2
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
     - name: Audit rules
       ansible.builtin.copy:
         dest: /etc/audit/rules.d/50-pci.rules
         content: |
           {% for arch in ['b32', 'b64'] %}
-          {% for rule in pci_audit_rules %}
+          {% for rule in pci_audit_rules if "fchmodat2" not in rule or audit_fchmodat2.rc == 0 %}
           -a always,exit -F arch={{ arch }} {{ rule }}
           {% endfor %}
           {% endfor %}
           {% for watch in pci_audit_watches %}
           {{ watch }}
           {% endfor %}
+          {% if ansible_distribution_major_version | int < 10 %}
+          -w /etc/selinux/ -p wa -k MAC-policy
+          {% endif %}
         mode: "0600"
       notify: Load audit rules
 
@@ -208,6 +239,30 @@
       ansible.builtin.dnf:
         name: audispd-plugins
         state: present
+
+    - name: Local mail server for audit alerts is installed
+      ansible.builtin.dnf:
+        name: postfix
+        state: present
+
+    - name: Local mail server runs
+      ansible.builtin.systemd_service:
+        name: postfix
+        state: started
+        enabled: true
+
+    - name: Local mail server listens only on loopback
+      ansible.builtin.lineinfile:
+        path: /etc/postfix/main.cf
+        regexp: '^\s*inet_interfaces\s*='
+        line: inet_interfaces = loopback-only
+      register: postfix_conf
+
+    - name: Restart postfix if its config changed
+      ansible.builtin.systemd_service:
+        name: postfix
+        state: restarted
+      when: postfix_conf is changed
 
     - name: Audit events also go to syslog
       ansible.builtin.lineinfile:
@@ -293,7 +348,7 @@
           install {{ item }} /bin/false
           blacklist {{ item }}
         mode: "0644"
-      loop: [sctp, usb-storage]
+      loop: [sctp, dccp, usb-storage]
 
     - name: Disk encryption tools are installed
       ansible.builtin.dnf:
@@ -454,6 +509,17 @@
           - set_default_zone: drop
             state: enabled
 
+    - name: Which zone the interface is in right now
+      ansible.builtin.command: firewall-cmd --get-zone-of-interface={{ ansible_default_ipv4.interface }}
+      register: iface_zone
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
+    - name: Interface is in the public zone now, not only after reboot
+      ansible.builtin.command: firewall-cmd --zone=public --change-interface={{ ansible_default_ipv4.interface }}
+      when: iface_zone.stdout != 'public'
+
     - name: Only firewalld manages the firewall (nftables service masked)
       ansible.builtin.systemd_service:
         name: nftables
@@ -472,6 +538,19 @@
               }
           });
         mode: "0644"
+    - name: Only admins may change the network with nmcli (EL9 pkla file)
+      ansible.builtin.copy:
+        dest: /etc/polkit-1/localauthority/20-org.d/10-nm-harden-access.pkla
+        content: |
+          [Disable General User Access to NetworkManager]
+          Identity=default
+          Action=org.freedesktop.NetworkManager.*
+          ResultAny=no
+          ResultInactive=no
+          ResultActive=auth_admin
+        mode: "0644"
+      when: ansible_distribution_major_version | int < 10
+
   handlers:
     - name: Reload sshd
       ansible.builtin.service:
@@ -483,3 +562,7 @@
 
     - name: Load audit rules
       ansible.builtin.command: augenrules --load
+      register: audit_load
+      failed_when:
+        - audit_load.rc != 0
+        - "'immutable' not in audit_load.stdout + audit_load.stderr"
