@@ -206,6 +206,119 @@
         name: [avahi-daemon, cups, cups-daemon, inetutils-telnet]
         state: absent
 
+    - name: Password aging and umask defaults
+      ansible.builtin.lineinfile:
+        path: "{{ item.path }}"
+        regexp: "{{ item.regexp }}"
+        line: "{{ item.line }}"
+      loop:
+        - { path: /etc/login.defs, regexp: '^#?\s*PASS_MAX_DAYS\s', line: 'PASS_MAX_DAYS 90' }
+        - { path: /etc/login.defs, regexp: '^#?\s*UMASK\s', line: 'UMASK 027' }
+        - { path: /etc/default/useradd, regexp: '^#?\s*INACTIVE=', line: 'INACTIVE=30' }
+        - { path: /etc/profile, regexp: '^\s*umask\s', line: 'umask 027' }
+        - { path: /etc/bash.bashrc, regexp: '^\s*umask\s', line: 'umask 027' }
+
+    - name: Read shadow entries
+      ansible.builtin.getent:
+        database: shadow
+
+    - name: Max password age 90 days for accounts that have a password
+      ansible.builtin.user:
+        name: "{{ item }}"
+        password_expire_max: 90
+      loop: "{{ ansible_facts.getent_shadow | dict2items | selectattr('value.0', 'match', '[$]') | map(attribute='key') | list }}"
+
+    - name: Idle shell timeout
+      ansible.builtin.copy:
+        dest: /etc/profile.d/tmout.sh
+        content: "typeset -xr TMOUT=600\n"
+        mode: "0644"
+
+    - name: Find dot files in home directories
+      ansible.builtin.find:
+        paths: [/root, /home]
+        patterns: ".*"
+        hidden: true
+        recurse: true
+        depth: 2
+        file_type: file
+      register: home_dotfiles
+
+    - name: Dot files at most 0740
+      ansible.builtin.file:
+        path: "{{ item.path }}"
+        mode: "g-wx,o-rwx"
+      loop: "{{ home_dotfiles.files }}"
+      loop_control:
+        label: "{{ item.path }}"
+
+    - name: Logging, integrity and AppArmor tools
+      ansible.builtin.apt:
+        name: [rsyslog, aide, apparmor-utils]
+        state: present
+
+    - name: rsyslog runs and starts at boot
+      ansible.builtin.service:
+        name: rsyslog
+        state: started
+        enabled: true
+
+    - name: Debian's rsyslog.conf already sets 0640, so no second definition
+      ansible.builtin.file:
+        path: /etc/rsyslog.d/50-cis.conf
+        state: absent
+      notify: Restart rsyslog
+
+    - name: No journald drop-in (Debian CIS checks only the main file)
+      ansible.builtin.file:
+        path: /etc/systemd/journald.conf.d/50-cis.conf
+        state: absent
+
+    - name: journald keeps compressed logs on disk and passes them to rsyslog
+      ansible.builtin.lineinfile:
+        path: /etc/systemd/journald.conf
+        regexp: '^#?\s*{{ item.split("=")[0] }}='
+        line: "{{ item }}"
+        insertafter: '^\[Journal\]'
+      loop: [Compress=yes, Storage=persistent, ForwardToSyslog=yes]
+      notify: Restart journald
+
+    - name: sudo logs to its own file and asks for the password again after 5 minutes
+      ansible.builtin.copy:
+        dest: /etc/sudoers.d/50-cis
+        content: |
+          Defaults logfile="/var/log/sudo.log"
+          Defaults timestamp_timeout=5
+        mode: "0440"
+        validate: /usr/sbin/visudo -cf %s
+
+    - name: Directory for timesyncd settings
+      ansible.builtin.file:
+        path: /etc/systemd/timesyncd.conf.d
+        state: directory
+        mode: "0755"
+
+    - name: timesyncd uses explicit time servers
+      ansible.builtin.copy:
+        dest: /etc/systemd/timesyncd.conf.d/50-cis.conf
+        content: |
+          [Time]
+          NTP=0.debian.pool.ntp.org 1.debian.pool.ntp.org
+          FallbackNTP=2.debian.pool.ntp.org 3.debian.pool.ntp.org
+        mode: "0644"
+      notify: Restart timesyncd
+
+    - name: AIDE skips the VMware drag-and-drop FUSE mount (reads block forever)
+      ansible.builtin.copy:
+        dest: /etc/aide/aide.conf.d/99_aide_local_vmblock
+        content: "!/run/vmblock-fuse\n"
+        mode: "0644"
+
+    - name: AIDE baseline database (takes a few minutes)
+      ansible.builtin.command: aideinit -y -f
+      args:
+        creates: /var/lib/aide/aide.db
+
   handlers:
     - name: Reload ssh
       ansible.builtin.service:
@@ -214,3 +327,18 @@
 
     - name: Load sysctl settings
       ansible.builtin.command: sysctl --system
+
+    - name: Restart rsyslog
+      ansible.builtin.service:
+        name: rsyslog
+        state: restarted
+
+    - name: Restart journald
+      ansible.builtin.service:
+        name: systemd-journald
+        state: restarted
+
+    - name: Restart timesyncd
+      ansible.builtin.service:
+        name: systemd-timesyncd
+        state: restarted
