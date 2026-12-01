@@ -410,6 +410,13 @@
             Priority: 0
             Auth-Type: Primary
             Auth: [default=die] pam_faillock.so authfail
+        - name: cis_faillock_reset
+          content: |
+            Name: Reset failed login count after a successful login (pam_faillock authsucc)
+            Default: yes
+            Priority: 0
+            Auth-Type: Additional
+            Auth: sufficient pam_faillock.so authsucc
         - name: cis_pwhistory
           content: |
             Name: Remember old passwords (pam_pwhistory)
@@ -433,6 +440,22 @@
         regexp: '^auth\s+required\s+pam_wheel\.so'
         line: "auth       required   pam_wheel.so use_uid group=sugroup"
         insertafter: '^#\s*auth\s+required\s+pam_wheel\.so$'
+
+    - name: Read user accounts
+      ansible.builtin.getent:
+        database: passwd
+
+    - name: System accounts can't log in
+      ansible.builtin.user:
+        name: "{{ item.key }}"
+        shell: /usr/sbin/nologin
+      loop: "{{ ansible_facts.getent_passwd | dict2items }}"
+      loop_control:
+        label: "{{ item.key }}"
+      when:
+        - item.value.1 | int < 1000
+        - item.key not in ['root', 'sync', 'shutdown', 'halt']
+        - item.value.5 not in ['/usr/sbin/nologin', '/sbin/nologin']
 
   handlers:
     - name: Reload ssh
@@ -460,6 +483,6 @@
 
     - name: Update PAM stack
       ansible.builtin.command: >
-        pam-auth-update --enable cis_unix cis_faillock_notify cis_faillock cis_pwhistory
+        pam-auth-update --enable cis_unix cis_faillock_notify cis_faillock cis_faillock_reset cis_pwhistory
       environment:
         DEBIAN_FRONTEND: noninteractive
