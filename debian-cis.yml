@@ -337,6 +337,103 @@
       register: varlog_groups
       changed_when: varlog_groups.stdout != ""
 
+    - name: Password quality module (its package enables it in PAM by itself)
+      ansible.builtin.apt:
+        name: libpam-pwquality
+        state: present
+
+    - name: Lock an account for 15 minutes after 4 failed logins
+      ansible.builtin.lineinfile:
+        path: /etc/security/faillock.conf
+        regexp: '^#?\s*{{ item.split("=")[0] | trim }}\s*='
+        line: "{{ item }}"
+      loop: ["deny = 4", "unlock_time = 900"]
+
+    - name: Password strength rules (main file, the scanner reads only this one)
+      ansible.builtin.lineinfile:
+        path: /etc/security/pwquality.conf
+        regexp: '^#?\s*{{ item.split("=")[0] | trim }}\s*(=|$)'
+        line: "{{ item }}"
+      loop:
+        - "minlen = 14"
+        - "minclass = 4"
+        - "dcredit = -1"
+        - "ucredit = -1"
+        - "lcredit = -1"
+        - "ocredit = -1"
+        - "difok = 2"
+        - "maxrepeat = 3"
+        - "maxsequence = 3"
+        - "dictcheck = 1"
+        - "enforcing = 1"
+        - "enforce_for_root"
+
+    - name: Copy of Debian's unix PAM profile
+      ansible.builtin.copy:
+        src: /usr/share/pam-configs/unix
+        dest: /usr/share/pam-configs/cis_unix
+        remote_src: true
+        force: false
+        mode: "0644"
+      notify: Update PAM stack
+
+    - name: The copy has no nullok and replaces the original
+      ansible.builtin.replace:
+        path: /usr/share/pam-configs/cis_unix
+        regexp: "{{ item.regexp }}"
+        replace: "{{ item.replace }}"
+      loop:
+        - { regexp: '^Name: .*$', replace: 'Name: Unix authentication (CIS, empty passwords refused)' }
+        - { regexp: '^Priority: 256$', replace: "Priority: 257\nConflicts: unix" }
+        - { regexp: ' nullok\b', replace: '' }
+      notify: Update PAM stack
+
+    - name: PAM profiles for faillock and password history
+      ansible.builtin.copy:
+        dest: "/usr/share/pam-configs/{{ item.name }}"
+        content: "{{ item.content }}"
+        mode: "0644"
+      loop:
+        - name: cis_faillock_notify
+          content: |
+            Name: Check failed login count before authentication (pam_faillock preauth)
+            Default: yes
+            Priority: 1024
+            Auth-Type: Primary
+            Auth: required pam_faillock.so preauth
+            Account-Type: Primary
+            Account: required pam_faillock.so
+        - name: cis_faillock
+          content: |
+            Name: Record failed logins (pam_faillock authfail)
+            Default: yes
+            Priority: 0
+            Auth-Type: Primary
+            Auth: [default=die] pam_faillock.so authfail
+        - name: cis_pwhistory
+          content: |
+            Name: Remember old passwords (pam_pwhistory)
+            Default: yes
+            Priority: 1000
+            Password-Type: Primary
+            Password: requisite pam_pwhistory.so remember=24 enforce_for_root try_first_pass use_authtok
+            Password-Initial: requisite pam_pwhistory.so remember=24 enforce_for_root try_first_pass
+      loop_control:
+        label: "{{ item.name }}"
+      notify: Update PAM stack
+
+    - name: Empty group for su
+      ansible.builtin.group:
+        name: sugroup
+        system: true
+
+    - name: Only members of sugroup may use su (nobody, root uses sudo)
+      ansible.builtin.lineinfile:
+        path: /etc/pam.d/su
+        regexp: '^auth\s+required\s+pam_wheel\.so'
+        line: "auth       required   pam_wheel.so use_uid group=sugroup"
+        insertafter: '^#\s*auth\s+required\s+pam_wheel\.so$'
+
   handlers:
     - name: Reload ssh
       ansible.builtin.service:
@@ -360,3 +457,9 @@
       ansible.builtin.service:
         name: systemd-timesyncd
         state: restarted
+
+    - name: Update PAM stack
+      ansible.builtin.command: >
+        pam-auth-update --enable cis_unix cis_faillock_notify cis_faillock cis_pwhistory
+      environment:
+        DEBIAN_FRONTEND: noninteractive
