@@ -319,6 +319,24 @@
       args:
         creates: /var/lib/aide/aide.db
 
+    - name: Log files at most 0640 (same exclusions as the scanner)
+      ansible.builtin.shell: >
+        find -P /var/log -type f -perm /u+xs,g+xws,o+xwrt
+        ! -name 'history.log*' ! -name 'eipp.log.xz*'
+        ! -name '[bw]tmp' ! -name '[bw]tmp.*' ! -name '[bw]tmp-*'
+        ! -name 'lastlog' ! -name 'lastlog.*'
+        -print -exec chmod u-xs,g-xws,o-xwrt {} +
+      register: varlog_perms
+      changed_when: varlog_perms.stdout != ""
+
+    - name: Log files belong to a system group
+      ansible.builtin.shell: >
+        find -P /var/log -type f
+        ! -group root ! -group adm ! -group systemd-journal ! -group utmp
+        -print -exec chgrp root {} +
+      register: varlog_groups
+      changed_when: varlog_groups.stdout != ""
+
   handlers:
     - name: Reload ssh
       ansible.builtin.service:
