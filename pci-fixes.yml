@@ -386,11 +386,47 @@
       args:
         creates: /var/lib/aide/aide.db.gz
 
-    - name: AIDE checks every night
+    - name: No AIDE cron entry (the systemd timer below runs the check)
       ansible.builtin.lineinfile:
         path: /etc/crontab
         regexp: 'aide --check'
-        line: "05 4 * * * root /usr/sbin/aide --check"
+        state: absent
+    - name: AIDE check as a systemd service
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/aidecheck.service
+        content: |
+          [Unit]
+          Description=AIDE integrity check
+
+          [Service]
+          Type=oneshot
+          ExecStart=/usr/sbin/aide --check
+          Nice=19
+          IOSchedulingClass=idle
+        mode: "0644"
+
+    - name: AIDE check runs daily, and after boot if the time was missed
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/aidecheck.timer
+        content: |
+          [Unit]
+          Description=Daily AIDE integrity check
+
+          [Timer]
+          OnCalendar=*-*-* 04:05:00
+          RandomizedDelaySec=30min
+          Persistent=true
+
+          [Install]
+          WantedBy=timers.target
+        mode: "0644"
+
+    - name: AIDE timer is enabled and running
+      ansible.builtin.systemd:
+        name: aidecheck.timer
+        enabled: true
+        state: started
+        daemon_reload: true
 # --- sudo ---
     - name: sudo settings
       ansible.builtin.copy:
