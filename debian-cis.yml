@@ -509,6 +509,34 @@
         state: started
         enabled: true
 
+    - name: /dev/shm without devices, setuid or executables (fstab entry)
+      ansible.builtin.lineinfile:
+        path: /etc/fstab
+        regexp: '^\S+\s+/dev/shm\s'
+        line: "tmpfs /dev/shm tmpfs defaults,nodev,nosuid,noexec 0 0"
+
+    - name: Directory for the tmp.mount drop-in
+      ansible.builtin.file:
+        path: /etc/systemd/system/tmp.mount.d
+        state: directory
+        mode: "0755"
+
+    - name: /tmp (systemd tmp.mount) also gets noexec
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/tmp.mount.d/50-cis.conf
+        content: |
+          [Mount]
+          Options=mode=1777,strictatime,nosuid,nodev,noexec,size=50%%,nr_inodes=1m
+        mode: "0644"
+      notify: Reload systemd
+
+    - name: AppArmor explicitly on in the kernel command line (main grub file)
+      ansible.builtin.lineinfile:
+        path: /etc/default/grub
+        regexp: '^GRUB_CMDLINE_LINUX='
+        line: 'GRUB_CMDLINE_LINUX="apparmor=1 security=apparmor"'
+      notify: Update grub
+
   handlers:
     - name: Reload ssh
       ansible.builtin.service:
@@ -538,3 +566,10 @@
         pam-auth-update --enable cis_unix cis_faillock_notify cis_faillock cis_faillock_reset cis_pwhistory
       environment:
         DEBIAN_FRONTEND: noninteractive
+
+    - name: Reload systemd
+      ansible.builtin.systemd:
+        daemon_reload: true
+
+    - name: Update grub
+      ansible.builtin.command: /usr/sbin/update-grub
