@@ -38,6 +38,8 @@
     cis_sshd:
       PermitRootLogin: "no"
       PermitEmptyPasswords: "no"
+      PasswordAuthentication: "no"
+      KbdInteractiveAuthentication: "no"
       HostbasedAuthentication: "no"
       IgnoreRhosts: "yes"
       PermitUserEnvironment: "no"

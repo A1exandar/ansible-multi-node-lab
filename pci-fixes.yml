@@ -17,6 +17,8 @@
       kernel.core_pattern: "|/bin/false"
     pci_sshd:
       PermitEmptyPasswords: "no"
+      PasswordAuthentication: "no"
+      KbdInteractiveAuthentication: "no"
       PermitRootLogin: "no"
       HostbasedAuthentication: "no"
       IgnoreRhosts: "yes"
@@ -590,6 +592,7 @@
     - name: Read the system crypto policy
       ansible.builtin.command: update-crypto-policies --show
       register: crypto_policy
+      check_mode: false
       changed_when: false
 
     - name: System crypto policy is DEFAULT (PCI configure_crypto_policy)
