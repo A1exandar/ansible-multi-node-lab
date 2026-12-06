@@ -8,3 +8,6 @@ deb1
 
 [monitoring]
 mon1
+
+[idm]
+idm1
