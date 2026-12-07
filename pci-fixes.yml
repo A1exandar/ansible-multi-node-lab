@@ -32,7 +32,7 @@
       MaxSessions: 10
       MaxStartups: "10:30:100"
       LogLevel: VERBOSE
-      AllowUsers: ansible alex
+      AllowGroups: sshlogin lab-admins
     # svako pravilo se upisuje za arch=b32 i arch=b64
     pci_audit_rules:
       # korisnici, grupe, lozinke
@@ -145,6 +145,18 @@
       when: "'without-nullok' not in authselect_now.stdout"
 
     # --- SSH server ---
+    - name: Local group for SSH logins of local accounts
+      ansible.builtin.group:
+        name: sshlogin
+        system: true
+
+    - name: Local admin accounts are in the SSH login group
+      ansible.builtin.user:
+        name: "{{ item }}"
+        groups: sshlogin
+        append: true
+      loop: [ansible, alex]
+
     - name: Installer's root login file is removed
       ansible.builtin.file:
         path: /etc/ssh/sshd_config.d/01-permitrootlogin.conf
