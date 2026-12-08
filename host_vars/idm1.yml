@@ -1,0 +1,3 @@
+# idm1 je FreeIPA server: web UI/API, LDAP i Kerberos za sve klijente
+pci_public_services: [ssh, freeipa-4]
+pci_closed_services: [cockpit, dhcpv6-client, http]

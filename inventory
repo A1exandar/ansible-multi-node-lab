@@ -2,6 +2,7 @@
 server1
 server2
 mon1
+idm1
 
 [debian]
 deb1

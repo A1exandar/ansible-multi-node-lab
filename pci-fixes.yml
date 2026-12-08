@@ -612,6 +612,13 @@
       when: crypto_policy.stdout != "DEFAULT"
       notify: Reload sshd
 
+    - name: rpcbind is stopped and masked (no NFS here; ipa-client pulls it in)
+      ansible.builtin.systemd:
+        name: "{{ item }}"
+        state: stopped
+        masked: true
+      loop: [rpcbind.socket, rpcbind.service]
+
   handlers:
     - name: Reload sshd
       ansible.builtin.service:
